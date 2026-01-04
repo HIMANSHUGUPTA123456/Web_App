@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("BqcApi")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+49c130db3b62044a7420dbe987c91f437e09991e")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+0679475adbeabb71258014c9b1ec191af9357d84")]
 [assembly: System.Reflection.AssemblyProductAttribute("BqcApi")]
 [assembly: System.Reflection.AssemblyTitleAttribute("BqcApi")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

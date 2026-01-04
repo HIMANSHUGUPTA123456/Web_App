@@ -490,13 +490,13 @@ namespace BqcApi.Services
 
         private void AddScopeOfWorkTable(Body body, BQCData data)
         {
-            AddPara(body, "BRIEF SCOPE OF WORK", true);
+            AddPara(body, "2. BRIEF SCOPE OF WORK", true);
             Table table = CreateBaseTable();
-            AddLabelValueRow(table, "Brief Scope of Work / Supply Items", data.TenderDescription ?? "N/A", true);
-            // Determine contract period display text
+            AddLabelValueRow(table, "Brief Scope of Work / Supply Items", data.ScopeOfWork ?? "N/A", true);
+            // Determine contract period display text (use years input everywhere)
             string contractPeriodText = !string.IsNullOrEmpty(data.ContractPeriodText)
                 ? data.ContractPeriodText
-                : (int.TryParse(data.ContractPeriodMonths, out var months) ? months.ToString() + " months" : "12 months");
+                : ($"{(data.ContractDurationYears > 0 ? data.ContractDurationYears : 1)} years");
             AddLabelValueRow(table, "Contract Period /Completion Period", contractPeriodText, true);
             AddLabelValueRow(table, "Delivery Period of the Item", data.DeliveryPeriod ?? "N/A", true);
             AddLabelValueRow(table, "Warranty Period", data.WarrantyPeriod ?? "N/A", true);
@@ -575,24 +575,50 @@ namespace BqcApi.Services
                     AddPara(body, "The bidder should have experience of having successfully completed similar works during last 7 years ending last day of month previous to the one in which tender is floated should be either of the following: -");
                     AddSpacing(body);
 
-                    double baseValue = data.CecEstimateInclGst;
-                    double optionA = baseValue * 0.8;
-                    double optionB = baseValue * 0.5;
-                    double optionC = baseValue * 0.4;
+                    var expReq = CalculateExperienceRequirements(data);
 
-                    AddPara(body, "Experience Requirements:", true);
-                    AddPara(body, $"Three similar completed works each costing not less than {FormatExperienceCurrency(optionC)}.");
-                    AddPara(body, "or");
-                    AddPara(body, $"Two similar completed works each costing not less than {FormatExperienceCurrency(optionB)}.");
-                    AddPara(body, "or");
-                    AddPara(body, $"One similar completed work costing not less than {FormatExperienceCurrency(optionA)}.");
-                    AddSpacing(body);
+                    // Mirror Express behavior:
+                    // - For Service/Works with least cash outflow AND when MSE relaxation is enabled,
+                    //   show the standard (non-relaxed) requirements first (reverse the 15% relaxation),
+                    //   then show the MSE (relaxed) requirements.
+                    // - Otherwise show the standard requirements only (expReq contains the appropriate values).
+                    if (data.EvaluationMethodology == "least cash outflow" && data.MseRelaxation)
+                    {
+                        // Standard Requirements (reverse MSE adjustment by dividing by 0.85)
+                        AddPara(body, "Experience Requirements:", true);
+                        AddPara(body, "Standard Requirements:", true);
+                        AddPara(body, $"Three similar completed works each costing not less than {FormatExperienceCurrency(expReq.optionCValue / 0.85)}.");
+                        AddPara(body, "or");
+                        AddPara(body, $"Two similar completed works each costing not less than {FormatExperienceCurrency(expReq.optionBValue / 0.85)}.");
+                        AddPara(body, "or");
+                        AddPara(body, $"One similar completed work costing not less than {FormatExperienceCurrency(expReq.optionAValue / 0.85)}.");
+                        AddSpacing(body);
+
+                        // MSE Relaxed Requirements (show the already-relaxed values)
+                        AddPara(body, "MSE Relaxed Requirements (15% reduction):", true);
+                        AddPara(body, $"Three similar completed works each costing not less than {FormatExperienceCurrency(expReq.optionCValue)}.");
+                        AddPara(body, "or");
+                        AddPara(body, $"Two similar completed works each costing not less than {FormatExperienceCurrency(expReq.optionBValue)}.");
+                        AddPara(body, "or");
+                        AddPara(body, $"One similar completed work costing not less than {FormatExperienceCurrency(expReq.optionAValue)}.");
+                        AddSpacing(body);
+                    }
+                    else
+                    {
+                        AddPara(body, "Experience Requirements:", true);
+                        AddPara(body, $"Three similar completed works each costing not less than {FormatExperienceCurrency(expReq.optionCValue)}.");
+                        AddPara(body, "or");
+                        AddPara(body, $"Two similar completed works each costing not less than {FormatExperienceCurrency(expReq.optionBValue)}.");
+                        AddPara(body, "or");
+                        AddPara(body, $"One similar completed work costing not less than {FormatExperienceCurrency(expReq.optionAValue)}.");
+                        AddSpacing(body);
+                    }
                     
                     AddPara(body, $"Definition of the similar work should be considered as following: {data.SimilarWorkDefinition ?? "N/A"}");
                     AddSpacing(body);
                  }
-                 else
-                 {
+                  else
+                  {
                       // Lot-wise technical criteria for Service/Works
                       AddPara(body, $"{sectionNum}.1.3 PROVEN TRACK RECORD", true);
                      AddPara(body, "The bidder shall have experience of having successfully executed similar works in the last Seven (7) years in any Oil & Gas Industry in India. The Value (Rs) of the similar work/s executed (proof of execution to be submitted) should be as follows:");
@@ -604,7 +630,7 @@ namespace BqcApi.Services
                      AddPara(body, "Bidder can quote for any one or more than one LOT based on their capability/choice.");
                      AddPara(body, "Note: If the Bidder quotes for more than one LOT, the similar works criteria should not be less than the cumulative amount applicable for the LOTs quoted.");
                      AddSpacing(body);
-                 }
+                  }
             }
 
             if (data.HasExperienceExplanatoryNote == true && !string.IsNullOrEmpty(data.ExperienceExplanatoryNote))
@@ -613,6 +639,66 @@ namespace BqcApi.Services
                 p.Append(ConvertHtmlToRuns(data.ExperienceExplanatoryNote));
             }
             AddSpacing(body);
+        }
+
+        private (double optionAPercent, double optionAValue, double optionBPercent, double optionBValue, double optionCPercent, double optionCValue) CalculateExperienceRequirements(BQCData data)
+        {
+            // Base percentages
+            double optionAPercent = 0.4;
+            double optionBPercent = 0.5;
+            double optionCPercent = 0.8;
+
+            if (data.Divisibility == "Divisible")
+            {
+                var correction = data.CorrectionFactor;
+                optionAPercent = optionAPercent * (1 + correction);
+                optionBPercent = optionBPercent * (1 + correction);
+                optionCPercent = optionCPercent * (1 + correction);
+            }
+
+            // total CEC (Cr)
+            double totalCECInclGst = 0;
+            if (data.Lots != null && data.Lots.Count > 0)
+            {
+                foreach (var lot in data.Lots)
+                {
+                    totalCECInclGst += lot.CecEstimateInclGst;
+                }
+            }
+            else
+            {
+                totalCECInclGst = data.CecEstimateInclGst;
+            }
+
+            double baseOptionA = optionAPercent * totalCECInclGst;
+            double baseOptionB = optionBPercent * totalCECInclGst;
+            double baseOptionC = optionCPercent * totalCECInclGst;
+
+            // Annualization for Service/Works tenders if contract duration > 1 year
+            double annualizedOptionA = baseOptionA;
+            double annualizedOptionB = baseOptionB;
+            double annualizedOptionC = baseOptionC;
+
+            double contractDurationYears = data.ContractDurationYears > 0 ? data.ContractDurationYears : 1;
+            if ((data.TenderType == "Service" || data.TenderType == "Works") && contractDurationYears > 1)
+            {
+                annualizedOptionA = baseOptionA / contractDurationYears;
+                annualizedOptionB = baseOptionB / contractDurationYears;
+                annualizedOptionC = baseOptionC / contractDurationYears;
+            }
+
+            // Apply MSE relaxation for Service/Works with least cash outflow if enabled
+            double finalA = annualizedOptionA;
+            double finalB = annualizedOptionB;
+            double finalC = annualizedOptionC;
+            if ((data.TenderType == "Service" || data.TenderType == "Works") && data.EvaluationMethodology == "least cash outflow" && data.MseRelaxation)
+            {
+                finalA = annualizedOptionA * 0.85;
+                finalB = annualizedOptionB * 0.85;
+                finalC = annualizedOptionC * 0.85;
+            }
+
+            return (optionAPercent * 100, finalA, optionBPercent * 100, finalB, optionCPercent * 100, finalC);
         }
 
         private void AddAdditionalDetailsSection(Body body, BQCData data)
@@ -675,33 +761,68 @@ namespace BqcApi.Services
             table.AppendChild(header);
 
             double totalQty = 0;
+            bool anyMissingQty = false;
             for (int i = 0; i < data.Lots.Count; i++)
             {
                 var lot = data.Lots[i];
-                double qty = lot.QuantitySupplied ?? 0;
-                totalQty += qty;
+                double? qtyVal = lot.QuantitySupplied;
+                string qtyDisplay;
+                if (qtyVal.HasValue)
+                {
+                    qtyDisplay = qtyVal.Value.ToString("N0");
+                    totalQty += qtyVal.Value;
+                }
+                else
+                {
+                    qtyDisplay = "N/A";
+                    anyMissingQty = true;
+                }
 
                 TableRow row = new TableRow();
                 row.Append(
                     CreateTableCell((i + 1).ToString(), 10, false, JustificationValues.Center),
                     CreateTableCell(lot.LotNumber ?? $"LOT-{i + 1}", 30),
-                    CreateTableCell(qty.ToString("N0"), 20, false, JustificationValues.Center)
+                    CreateTableCell(qtyDisplay, 20, false, JustificationValues.Center)
                 );
-                if (showNonMse) row.Append(CreateTableCell(Math.Round(qty * 0.3).ToString("N0"), dynamicCellWidth, false, JustificationValues.Center));
-                if (showMse) row.Append(CreateTableCell(Math.Round(qty * 0.15).ToString("N0"), dynamicCellWidth, false, JustificationValues.Center));
+
+                if (showNonMse)
+                {
+                    string nonMseDisplay = qtyVal.HasValue ? Math.Round(qtyVal.Value * 0.3).ToString("N0") : "N/A";
+                    row.Append(CreateTableCell(nonMseDisplay, dynamicCellWidth, false, JustificationValues.Center));
+                }
+
+                if (showMse)
+                {
+                    string mseDisplay = "N/A";
+                    if (qtyVal.HasValue)
+                    {
+                        double mseValue = Math.Round(qtyVal.Value * 0.30 * (lot.MseRelaxation == true ? 0.85 : 1));
+                        mseDisplay = mseValue.ToString("N0");
+                    }
+                    row.Append(CreateTableCell(mseDisplay, dynamicCellWidth, false, JustificationValues.Center));
+                }
 
                 table.AppendChild(row);
             }
 
-            // Total Row
+            // Total Row - if any lot quantity is missing, show N/A for totals
             TableRow totalRow = new TableRow();
+            string totalQtyDisplay = anyMissingQty ? "N/A" : totalQty.ToString("N0");
             totalRow.Append(
                 CreateTableCell((data.Lots.Count + 1).ToString(), 10, false, JustificationValues.Center),
                 CreateTableCell("TOTAL FOR ALL LOTS", 30, true),
-                CreateTableCell(totalQty.ToString("N0"), 20, false, JustificationValues.Center)
+                CreateTableCell(totalQtyDisplay, 20, false, JustificationValues.Center)
             );
-            if (showNonMse) totalRow.Append(CreateTableCell(Math.Round(totalQty * 0.3).ToString("N0"), dynamicCellWidth, false, JustificationValues.Center));
-            if (showMse) totalRow.Append(CreateTableCell(Math.Round(totalQty * 0.15).ToString("N0"), dynamicCellWidth, false, JustificationValues.Center));
+            if (showNonMse)
+            {
+                string totalNonMse = anyMissingQty ? "N/A" : Math.Round(totalQty * 0.3).ToString("N0");
+                totalRow.Append(CreateTableCell(totalNonMse, dynamicCellWidth, false, JustificationValues.Center));
+            }
+            if (showMse)
+            {
+                string totalMse = anyMissingQty ? "N/A" : Math.Round(totalQty * 0.15).ToString("N0");
+                totalRow.Append(CreateTableCell(totalMse, dynamicCellWidth, false, JustificationValues.Center));
+            }
             table.AppendChild(totalRow);
 
             body.AppendChild(table);
@@ -719,21 +840,38 @@ namespace BqcApi.Services
                 CreateTableCell("Three similar works (40%)", 20, true, JustificationValues.Center)
             );
             table.AppendChild(header);
-
+            bool anyMissingCec = false;
             for (int i = 0; i < data.Lots.Count; i++)
             {
                 var lot = data.Lots[i];
-                double baseAmt = lot.CecEstimateInclGst; // Cr
-                double annualized = lot.ContractPeriodMonths > 12 ? baseAmt / (lot.ContractPeriodMonths / 12.0) : baseAmt;
-                double inLakhs = annualized * 100;
+                double cec = lot.CecEstimateInclGst; // Cr
+                string optC = "N/A", optB = "N/A", optA = "N/A";
+
+                if (cec > 0)
+                {
+                    // Use overall contract duration in years for annualization (user requested years-only input)
+                    double contractYears = data.ContractDurationYears > 0 ? data.ContractDurationYears : 1;
+                    double annualized = contractYears > 1 ? cec / contractYears : cec;
+                    double inLakhs = annualized * 100;
+                    // Apply divisibility correction factor to percentages if applicable
+                    double percentMultiplier = data.Divisibility == "Divisible" ? (1 + data.CorrectionFactor) : 1;
+
+                    optC = (inLakhs * 0.8 * percentMultiplier).ToString("N2");
+                    optB = (inLakhs * 0.5 * percentMultiplier).ToString("N2");
+                    optA = (inLakhs * 0.4 * percentMultiplier).ToString("N2");
+                }
+                else
+                {
+                    anyMissingCec = true;
+                }
 
                 TableRow row = new TableRow();
                 row.Append(
                     CreateTableCell((i + 1).ToString(), 15, false, JustificationValues.Center),
                     CreateTableCell(lot.LotNumber ?? $"LOT-{i + 1}", 25),
-                    CreateTableCell((inLakhs * 0.8).ToString("N2"), 20, false, JustificationValues.Center),
-                    CreateTableCell((inLakhs * 0.5).ToString("N2"), 20, false, JustificationValues.Center),
-                    CreateTableCell((inLakhs * 0.4).ToString("N2"), 20, false, JustificationValues.Center)
+                    CreateTableCell(optC, 20, false, JustificationValues.Center),
+                    CreateTableCell(optB, 20, false, JustificationValues.Center),
+                    CreateTableCell(optA, 20, false, JustificationValues.Center)
                 );
                 table.AppendChild(row);
             }
@@ -754,33 +892,56 @@ namespace BqcApi.Services
 
             double totalAnnualized = 0;
             double totalTurnover = 0;
+            bool anyMissingCec = false;
 
             for (int i = 0; i < data.Lots.Count; i++)
             {
                 var lot = data.Lots[i];
-                double annualized = lot.ContractPeriodMonths > 12 ? lot.CecEstimateInclGst / (lot.ContractPeriodMonths / 12.0) : lot.CecEstimateInclGst;
-                double inLakhs = annualized * 100;
-                double turnoverReq = inLakhs * 0.3;
+                double cec = lot.CecEstimateInclGst;
+                string inLakhsDisplay;
+                string turnoverDisplay;
 
-                totalAnnualized += inLakhs;
-                totalTurnover += turnoverReq;
+                if (cec > 0)
+                {
+                    // Use overall contract duration in years for annualization
+                    double contractYears = data.ContractDurationYears > 0 ? data.ContractDurationYears : 1;
+                    double annualized = contractYears > 1 ? cec / contractYears : cec;
+                    double inLakhs = annualized * 100;
+                    double basePercentage = 0.3;
+                    if (data.Divisibility == "Divisible") basePercentage = 0.3 * (1 + data.CorrectionFactor);
+                    double turnoverReq = inLakhs * basePercentage;
+
+                    totalAnnualized += inLakhs;
+                    totalTurnover += turnoverReq;
+
+                    inLakhsDisplay = inLakhs.ToString("N2");
+                    turnoverDisplay = turnoverReq.ToString("N2");
+                }
+                else
+                {
+                    inLakhsDisplay = "N/A";
+                    turnoverDisplay = "N/A";
+                    anyMissingCec = true;
+                }
 
                 TableRow row = new TableRow();
                 row.Append(
                     CreateTableCell((i + 1).ToString(), 10, false, JustificationValues.Center),
                     CreateTableCell(lot.LotNumber ?? $"LOT-{i + 1}", 40),
-                    CreateTableCell(inLakhs.ToString("N2"), 25, false, JustificationValues.Center),
-                    CreateTableCell(turnoverReq.ToString("N2"), 25, false, JustificationValues.Center)
+                    CreateTableCell(inLakhsDisplay, 25, false, JustificationValues.Center),
+                    CreateTableCell(turnoverDisplay, 25, false, JustificationValues.Center)
                 );
                 table.AppendChild(row);
             }
 
             TableRow totalRow = new TableRow();
+            string totalAnnualizedDisplay = anyMissingCec ? "N/A" : totalAnnualized.ToString("N2");
+            string totalTurnoverDisplay = anyMissingCec ? "N/A" : totalTurnover.ToString("N2");
             totalRow.Append(
                 CreateTableCell((data.Lots.Count + 1).ToString(), 10, false, JustificationValues.Center),
                 CreateTableCell("TOTAL FOR ALL LOTS", 40, true),
-                CreateTableCell(totalAnnualized.ToString("N2"), 25, true, JustificationValues.Center),
-                CreateTableCell(totalTurnover.ToString("N2"), 25, true, JustificationValues.Center)
+                CreateTableCell(totalAnnualizedDisplay, 25, true, JustificationValues.Center),
+                CreateTableCell(totalTurnoverDisplay, 25, true, JustificationValues.Center)
             );
             table.AppendChild(totalRow);
 
@@ -879,34 +1040,48 @@ namespace BqcApi.Services
 
             double totalCEC = 0;
             double totalEMD = 0;
+            bool anyMissingCec = false;
 
             for (int i = 0; i < data.Lots.Count; i++)
             {
                 var lot = data.Lots[i];
-                double cecInLakhs = lot.CecEstimateInclGst * 100;
-                double emd = CalculateEMD(lot.CecEstimateInclGst, data.TenderType);
+                double cec = lot.CecEstimateInclGst;
+                string cecDisplay;
+                string emdDisplay;
 
-                totalCEC += cecInLakhs;
-                totalEMD += emd;
+                if (cec > 0)
+                {
+                    double cecInLakhs = cec * 100;
+                    double emd = CalculateEMD(cec, data.TenderType);
+                    totalCEC += cecInLakhs;
+                    totalEMD += emd;
+                    cecDisplay = cecInLakhs.ToString("N2");
+                    emdDisplay = (Math.Round(emd * 10) / 10.0).ToString("0.##");
+                }
+                else
+                {
+                    cecDisplay = "N/A";
+                    emdDisplay = "N/A";
+                    anyMissingCec = true;
+                }
 
                 TableRow row = new TableRow();
-                // Round lot-level EMD to one decimal for display (as per Express behavior)
-                var emdDisplay = (Math.Round(emd * 10) / 10.0).ToString("0.##");
                 row.Append(
                     CreateTableCell((i + 1).ToString(), 10, false, JustificationValues.Center),
                     CreateTableCell(lot.LotNumber ?? $"LOT-{i + 1}", 40),
-                    CreateTableCell(cecInLakhs.ToString("N2"), 25, false, JustificationValues.Center),
+                    CreateTableCell(cecDisplay, 25, false, JustificationValues.Center),
                     CreateTableCell(emdDisplay, 25, false, JustificationValues.Center)
                 );
                 table.AppendChild(row);
             }
 
             TableRow totalRow = new TableRow();
-            var totalEmdDisplay = (Math.Round(totalEMD * 10) / 10.0).ToString("0.##");
+            string totalCecDisplay = anyMissingCec ? "N/A" : totalCEC.ToString("N2");
+            string totalEmdDisplay = anyMissingCec ? "N/A" : (Math.Round(totalEMD * 10) / 10.0).ToString("0.##");
             totalRow.Append(
                 CreateTableCell((data.Lots.Count + 1).ToString(), 10, false, JustificationValues.Center),
                 CreateTableCell("TOTAL FOR ALL LOTS", 40, true),
-                CreateTableCell(totalCEC.ToString("N2"), 25, true, JustificationValues.Center),
+                CreateTableCell(totalCecDisplay, 25, true, JustificationValues.Center),
                 CreateTableCell(totalEmdDisplay, 25, true, JustificationValues.Center)
             );
             table.AppendChild(totalRow);
@@ -975,6 +1150,8 @@ namespace BqcApi.Services
         private TableCell CreateTableCell(string text, int widthPct, bool bold = false, JustificationValues? justification = null)
         {
             var just = justification ?? JustificationValues.Left;
+            // If callers pass null/empty text, show "N/A" instead of a blank cell
+            if (string.IsNullOrWhiteSpace(text)) text = "N/A";
             TableCell cell = new TableCell(new TableCellProperties(new TableCellWidth() { Width = widthPct.ToString(), Type = TableWidthUnitValues.Pct }));
             ParagraphProperties pp = new ParagraphProperties(new Justification() { Val = just });
             RunProperties rp = new RunProperties();
